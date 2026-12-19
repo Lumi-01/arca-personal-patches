@@ -10,6 +10,10 @@ This repository contains experimental [Morphe](https://github.com/MorpheApp/morp
 
 Removes the custom Plus media-save patch in full. Image, GIF and video saving now use the original app implementation, including its original request, progress, queue, cancellation and MediaStore write behavior. The two remaining patches are the Morphe settings/ad/navigation patch and analytics/background collection reduction. The source bundle and emulator app-launch check pass. Download completion could not be runtime-verified in this environment because `ac-o.arca.live:443` refused the connection from both the emulator and host; restoring the original code path does not establish that the remote server is reachable.
 
+## 0.3.28 Android bundle correction
+
+Rebuilds the 0.3.27 source as a Morphe Android bundle with DEX entries. The earlier 0.3.27 release was built as a desktop/JVM bundle without DEX, so Android Morphe could not load its patch list. This release keeps the same patch behavior and fixes the bundle format.
+
 ## 0.3.26 download-client rollback
 
 Removes the 0.3.23 static HTTP-client reuse hook after a report that enabling the media patch prevented channel entry. Streaming MediaStore writes, bounded output buffering, progress handling and download-queue recovery remain. The client-reuse hook only targeted the app's media service, but its runtime interaction was not independently isolated. APK patch application is not proof that channel navigation works; verify channel entry on-device before treating this as confirmed.

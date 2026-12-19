@@ -47,9 +47,8 @@ def validate(metadata):
         manifest = bundle.read("META-INF/MANIFEST.MF").decode().replace("\r", "")
         if not re.search(r"^Version: " + re.escape(version) + r"$", manifest, re.MULTILINE):
             raise ValueError("Source version differs from bundle manifest")
-        if not any(name.startswith("dev/") and name.endswith(".class")
-                   for name in bundle.namelist()):
-            raise ValueError("Bundle has no Morphe patch classes")
+        if not any(name.lower().endswith(".dex") for name in bundle.namelist()):
+            raise ValueError("Bundle has no Android DEX patch entries")
     local = ROOT / "patches" / "build" / "libs" / f"patches-{version}.mpp"
     if local.exists() and hashlib.sha256(local.read_bytes()).hexdigest() != digest:
         raise ValueError("Local bundle differs from released asset")
