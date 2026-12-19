@@ -10,16 +10,13 @@ import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
-import app.morphe.patcher.util.proxy.mutableTypes.MutableAnnotation
 import app.morphe.patcher.util.smali.ExternalLabel
-import com.android.tools.smali.dexlib2.AnnotationVisibility
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
-import com.android.tools.smali.dexlib2.immutable.ImmutableAnnotation
 import org.w3c.dom.Element
 
 private val arcaPlus = Compatibility(
@@ -603,172 +600,4 @@ val trackerReductionPatch = bytecodePatch(
 ) {
     compatibleWith(arcaPlus)
     dependsOn(trackerManifestPatch)
-}
-
-/** The Plus build uses a private MediaStore saver; its legacy saver already streams. */
-@Suppress("unused")
-val streamingDownloadPlusPatch = bytecodePatch(
-    name = "미디어 저장 스트리밍 (플러스)",
-    description = "미디어를 스트리밍 저장해 메모리와 파일 쓰기를 줄입니다. 진행률과 취소 상태 처리도 보완합니다.",
-    default = true,
-) {
-    compatibleWith(arcaPlus)
-    extendWith("extensions/extension.mpe")
-    execute {
-        val progressCallback = Fingerprint(
-            definingClass = "LM8/a${'$'}b;", name = "d",
-            parameters = listOf("LM8/a;", "I"), returnType = "V",
-        ).method
-        val callbackInsns = progressCallback.implementation!!.instructions
-        val progressDelivery = callbackInsns.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() == "LL8/a;->a(I)V"
-        }
-        check(progressDelivery >= 0 && callbackInsns.count {
-            (it as? ReferenceInstruction)?.reference.toString() == "LL8/a;->a(I)V"
-        } == 1) { "Download progress callback changed" }
-        progressCallback.addInstructions(progressDelivery, """
-            invoke-static {p1}, Llocal/arca/DownloadProgress;->activePercent(I)I
-            move-result p1
-        """.trimIndent())
-
-        // With chunked responses, contentLength() is -1. The app's original
-        // byte-to-percent formula then changes on every Okio read and posts a
-        // Handler task for each chunk. Skip those unbounded UI updates; EOF
-        // still reports completion and the list switches to its success state.
-        val progressRead = Fingerprint(
-            definingClass = "LM8/a${'$'}b;", name = "x0",
-            parameters = listOf("Lpb/e;", "J"), returnType = "J",
-        ).method
-        val readInsns = progressRead.implementation!!.instructions
-        val sourceRead = readInsns.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() ==
-                "Lpb/n;->x0(Lpb/e;J)J"
-        }
-        check(sourceRead >= 0 && readInsns[sourceRead + 1].opcode == Opcode.MOVE_RESULT_WIDE) {
-            "Download response reader changed"
-        }
-        progressRead.addInstructionsWithLabels(sourceRead + 2, """
-            const-wide/16 v0, -0x1
-            cmp-long v0, p1, v0
-            if-eqz v0, :morphe_known_length_or_eof
-            iget-object v0, p0, LM8/a${'$'}b;->C:LM8/a;
-            invoke-virtual {v0}, LM8/a;->u()Lbb/E;
-            move-result-object v0
-            invoke-virtual {v0}, Lbb/E;->g()J
-            move-result-wide v0
-            const-wide/16 v2, 0x0
-            cmp-long v0, v0, v2
-            if-lez v0, :morphe_skip_unknown_progress
-            :morphe_known_length_or_eof
-            goto :morphe_resume_progress_read
-            :morphe_skip_unknown_progress
-            return-wide p1
-        """.trimIndent(), ExternalLabel("morphe_resume_progress_read", readInsns[sourceRead + 2]))
-
-        val endpoint = Fingerprint(
-            definingClass = "LN8/a;", name = "c",
-            parameters = listOf("Ljava/lang/String;", "LS7/e;"),
-            returnType = "Ljava/lang/Object;",
-        ).method
-        check(endpoint.annotations.none { it.type == "LXb/w;" }) { "Download endpoint already streams" }
-        endpoint.annotations.add(MutableAnnotation(
-            ImmutableAnnotation(AnnotationVisibility.RUNTIME, "LXb/w;", emptyList())
-        ))
-
-        val saver = Fingerprint(
-            definingClass = "LYa/i;", name = "b",
-            parameters = listOf("Landroid/content/ContentResolver;", "Ljava/lang/String;",
-                "Ljava/lang/String;", "Lbb/E;"), returnType = "Landroid/net/Uri;",
-        ).method
-        val insns = saver.implementation!!.instructions
-        val index = insns.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() == "Lbb/E;->a()[B"
-        }
-        check(index >= 0 && insns[index + 1].opcode == Opcode.MOVE_RESULT_OBJECT &&
-            (insns[index + 2] as? ReferenceInstruction)?.reference.toString() ==
-            "Ljava/io/FileOutputStream;->write([B)V") { "Plus image saver changed" }
-        saver.replaceInstruction(index, "invoke-virtual {p4}, Lbb/E;->O0()Lpb/g;")
-        saver.replaceInstruction(index + 1, "move-result-object p4")
-        saver.replaceInstruction(index + 2, "invoke-interface {p4}, Lpb/g;->X0()Ljava/io/InputStream;")
-        saver.addInstructions(index + 3, """
-            move-result-object p4
-            invoke-static {p4, v0}, Llocal/arca/StreamCopy;->copy(Ljava/io/InputStream;Ljava/io/OutputStream;)V
-        """.trimIndent())
-
-        // A network or MediaStore exception is caught by the download coroutine,
-        // but the original failure branch only records FAILED. Unlike the
-        // success branch, it never publishes the new list or signals the serial
-        // queue to start the next item, leaving the UI stuck on DOWNLOADING.
-        val queueCoroutine = Fingerprint(
-            definingClass = "LQa/b${'$'}b;", name = "C",
-            parameters = listOf("Ljava/lang/Object;"), returnType = "Ljava/lang/Object;",
-        ).method
-        val queueInsns = queueCoroutine.implementation!!.instructions
-        val getUrl = queueInsns.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() ==
-                "Llive/arca/android/model/data/DownloadItem;->getUrl()Ljava/lang/String;"
-        }
-        check(getUrl >= 0) { "Download start point changed" }
-        queueCoroutine.addInstructions(getUrl, """
-            invoke-virtual {v2}, Llive/arca/android/model/data/DownloadItem;->getUuid()Ljava/lang/String;
-            move-result-object v7
-            invoke-static {v7}, Llocal/arca/DownloadCancelGate;->clear(Ljava/lang/String;)V
-        """.trimIndent())
-        val unwrapFailure = queueInsns.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() ==
-                "LN7/w;->e(Ljava/lang/Object;)Ljava/lang/Throwable;"
-        }
-        check(unwrapFailure >= 0 && queueInsns[unwrapFailure + 1].opcode == Opcode.MOVE_RESULT_OBJECT) {
-            "Download cancellation result handling changed"
-        }
-        // Null only the CancellationException associated with an explicit user
-        // cancel. This follows the coroutine's existing non-error completion path
-        // and avoids adding a branch label to a target instruction already labeled.
-        queueCoroutine.addInstructions(unwrapFailure + 2, """
-            invoke-virtual {v4}, Llive/arca/android/model/data/DownloadItem;->getUuid()Ljava/lang/String;
-            move-result-object v5
-            invoke-static {v5, v0}, Llocal/arca/DownloadCancelGate;->suppressUserCancelled(Ljava/lang/String;Ljava/lang/Throwable;)Ljava/lang/Throwable;
-            move-result-object v0
-        """.trimIndent())
-        val failedState = queueInsns.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() ==
-                "Llive/arca/android/model/data/DownloadItem;->changeState(LJa/f;)Llive/arca/android/model/data/DownloadItem;"
-        }
-        val failedPut = queueInsns.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() ==
-                "Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-        }
-        check(failedState >= 0 && failedPut > failedState && queueInsns.count {
-            (it as? ReferenceInstruction)?.reference.toString() ==
-                "Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-        } == 1) { "Download failure handling changed" }
-        queueCoroutine.addInstructions(failedPut + 1, """
-            iget-object v2, v1, LQa/b${'$'}b;->H:LQa/b;
-            invoke-static {v2}, LQa/b;->f(LQa/b;)Lr8/A;
-            move-result-object v0
-            sget-object v3, LN7/M;->a:LN7/M;
-            invoke-interface {v0, v3}, Lr8/A;->m(Ljava/lang/Object;)Z
-            iget-object v2, v1, LQa/b${'$'}b;->H:LQa/b;
-            invoke-static {v2}, LQa/b;->h(LQa/b;)V
-        """.trimIndent())
-
-        val cancelOne = Fingerprint(
-            definingClass = "LQa/b;", name = "k",
-            parameters = listOf("Ljava/lang/String;"), returnType = "V",
-        ).method
-        val clearActive = cancelOne.implementation!!.instructions.indexOfFirst {
-            (it as? ReferenceInstruction)?.reference.toString() ==
-                "LQa/b;->k:Llive/arca/android/model/data/DownloadItem;"
-        }.let { fieldRead ->
-            if (fieldRead < 0) -1 else cancelOne.implementation!!.instructions.indexOfFirst {
-                (it as? ReferenceInstruction)?.reference.toString() ==
-                    "LQa/b;->k:Llive/arca/android/model/data/DownloadItem;" && it.opcode == Opcode.IPUT_OBJECT
-            }
-        }
-        check(clearActive >= 0) { "Active download cancel path changed" }
-        cancelOne.addInstructions(clearActive, """
-            invoke-static {v0}, Llocal/arca/DownloadCancelGate;->mark(Ljava/lang/String;)V
-        """.trimIndent())
-
-    }
 }
