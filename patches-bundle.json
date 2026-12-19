@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-19T10:32:57",
+  "created_at": "2026-12-19T11:54:11",
   "description": "Arca Plus: ad/settings/navigation patch and analytics/background collection reduction; media downloads use original app behavior",
-  "download_url": "https://github.com/Lumi-01/arca-personal-patches/releases/download/v0.3.27/patches-0.3.27.mpp",
+  "download_url": "https://github.com/Lumi-01/arca-personal-patches/releases/download/v0.3.28/patches-0.3.28.mpp",
   "signature_download_url": "",
-  "version": "0.3.27"
+  "version": "0.3.28"
 }
